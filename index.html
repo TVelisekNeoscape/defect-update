@@ -321,7 +321,7 @@
   (async function(){
     try {
       var ctl = new AbortController(), to = setTimeout(function(){ ctl.abort(); }, 15000);
-      var r = await fetch(LOOKUP_URL, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({code: code}), signal: ctl.signal});
+      var r = await fetch(LOOKUP_URL, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({code: code, project: folder}), signal: ctl.signal});
       clearTimeout(to);
       if (r.status !== 200) return;
       var j = await r.json();
