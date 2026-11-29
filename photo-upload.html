@@ -19,6 +19,9 @@
   #log{font-size:12px;color:#a9b2b9;white-space:pre-wrap;margin-top:10px;max-height:160px;overflow:auto}
   button{font:inherit;color:#fff;background:#2f6db5;border:0;border-radius:6px;padding:9px 14px;cursor:pointer;margin-top:12px}
   button.sec{background:#3a4249}
+  .pick{margin:14px 0 4px;padding:12px;border:1px dashed #4a545c;border-radius:8px}
+  .pick label{display:block;margin-bottom:8px;color:#c9d1d6}
+  .pick input{color:#f2f4f5;font:inherit;max-width:100%}
   .err{color:#ff9b8f}
   .ok{color:#8fd19e}
 </style>
@@ -26,9 +29,13 @@
 <body>
 <main>
   <h1>Send to SharePoint</h1>
-  <p id="intro">Waiting for the defect register to send photos and report codes. Keep this window open until it says the upload is finished.</p>
+  <p id="intro">Report codes sent from the register register automatically. To send photos, choose the photo pack files you downloaded from the register. Keep this page open until it says the upload is finished.</p>
+  <div class="pick" id="pickBox">
+    <label for="files">Photo packs from the register (the .json files you downloaded):</label>
+    <input type="file" id="files" accept=".json,application/json" multiple>
+  </div>
   <div class="bar"><i id="fill"></i></div>
-  <div id="status">Waiting for the register…</div>
+  <div id="status">Waiting…</div>
   <div id="log"></div>
   <button type="button" id="retry" hidden>Try the failed packs again</button>
   <button type="button" class="sec" id="close" hidden>Close this window</button>
@@ -42,7 +49,7 @@
   var MAX_PACKS = 40, MAX_FILES = 20, MAX_B64 = 4000000;
   var $ = function(id){ return document.getElementById(id); };
   var src = null, srcOrigin = "", packs = [], doneIdx = {}, running = false, received = false;
-  var codeState = {expected:false, got:false, running:false, finished:false, list:[], ok:[], failed:[]}, packState = {expected:true, finished:false, ok:true, sent:0, failed:0};
+  var codeState = {expected:false, got:false, running:false, finished:false, list:[], ok:[], failed:[]}, packState = {expected:false, finished:false, ok:true, sent:0, failed:0};
   var MAX_CODES = 3000, CODE_RE = /^[a-z2-9]{20}$/;
 
   function log(t, cls){ var d = $("log"); d.textContent += t + "\n"; d.scrollTop = d.scrollHeight; if (cls) $("status").className = cls; }
@@ -106,7 +113,7 @@
     if (!bad) {
       status("Upload finished: " + msgs.join(", ") + "." + (packState.expected ? " Photo links open once SharePoint has saved them, usually within a minute." : ""), "ok");
       $("close").hidden = false;
-      setTimeout(function(){ try { window.close(); } catch (e) {} }, 4000);
+      if (window.opener) setTimeout(function(){ try { window.close(); } catch (e) {} }, 4000);
     } else {
       status(msgs.join(". ") + ".", "err");
       $("retry").hidden = false; $("close").hidden = false;
@@ -185,15 +192,41 @@
   $("retry").addEventListener("click", function(){ if (packState.expected && packState.finished && !packState.ok) { packState.finished = false; run(); } if (codeState.expected && codeState.finished && codeState.failed.length) runCodes(); });
   $("close").addEventListener("click", function(){ try { window.close(); } catch (e) {} });
 
-  /* Tell the register this page is ready, until the packs arrive. */
+  /* Photo packs chosen by hand (works without any link to the register). */
+  $("files").addEventListener("change", function(){
+    var list = Array.prototype.slice.call($("files").files || []);
+    if (!list.length) return;
+    if (running) { status("An upload is already running. Wait for it to finish, then choose the files again.", "err"); return; }
+    status("Reading " + list.length + " file" + (list.length === 1 ? "" : "s") + "…");
+    Promise.all(list.map(function(f){
+      return f.text().then(function(t){ var o = JSON.parse(t); if (!o || o.v !== 1 || !Array.isArray(o.files)) throw new Error(f.name + " is not a photo pack"); return {files:o.files}; });
+    })).then(function(chosen){
+      if (!valid(chosen)) { status("Those files are not valid photo packs from the register. Nothing was uploaded.", "err"); return; }
+      packs = chosen; doneIdx = {}; received = true; packState.expected = true; packState.finished = false; packState.ok = true;
+      var c = counts();
+      log("Chosen " + c.n + " photo" + (c.n === 1 ? "" : "s") + " in " + packs.length + " pack" + (packs.length === 1 ? "" : "s"));
+      run();
+    }).catch(function(e){ status("Could not read the files: " + (e && e.message ? e.message : e), "err"); });
+  });
+
+  /* Report codes arrive in the page address after the # sign: #c=code,code,... They are not sent to any server. */
+  (function(){
+    var h = location.hash || "";
+    var m = /^#c=([a-z2-9,]+)$/.exec(h);
+    if (!m) { if (h && h !== "#") status("The codes in this page address were not understood. Nothing was registered.", "err"); else status("Choose photo pack files above to send photos, or open this page from the register to register report codes."); return; }
+    var l = m[1].split(",").filter(Boolean);
+    if (!l.length || l.length > MAX_CODES || !l.every(function(c){ return CODE_RE.test(c); })) { status("The codes in this page address were not understood. Nothing was registered.", "err"); return; }
+    codeState.got = true; codeState.expected = true; codeState.list = l.filter(function(c, i){ return l.indexOf(c) === i; });
+    log("Received " + codeState.list.length + " report code" + (codeState.list.length === 1 ? "" : "s"));
+    runCodes();
+  })();
+
+  /* If the register opened this page as a linked window, tell it we are ready for photos. */
   if (window.opener) {
     var tries = 0, t = setInterval(function(){
-      if (received || codeState.got || ++tries > 120) { clearInterval(t); return; }
+      if (received || ++tries > 120) { clearInterval(t); return; }
       try { window.opener.postMessage({t:"neo-upload-ready"}, "*"); } catch (e) {}
     }, 500);
-  } else {
-    status("Open this page from the defect register. It cannot be used on its own.", "err");
-    $("intro").hidden = true;
   }
 })();
 </script>
