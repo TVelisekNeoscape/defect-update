@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
-<title>Send photos to SharePoint</title>
+<title>Send to SharePoint</title>
 <style>
   *{box-sizing:border-box}
   [hidden]{display:none!important}
@@ -25,8 +25,8 @@
 </head>
 <body>
 <main>
-  <h1>Send photos to SharePoint</h1>
-  <p id="intro">Waiting for the defect register to send the photos. Keep this window open until it says the upload is finished.</p>
+  <h1>Send to SharePoint</h1>
+  <p id="intro">Waiting for the defect register to send photos and report codes. Keep this window open until it says the upload is finished.</p>
   <div class="bar"><i id="fill"></i></div>
   <div id="status">Waiting for the register…</div>
   <div id="log"></div>
@@ -37,10 +37,13 @@
 (function(){
   "use strict";
   var UPLOAD_URL = "https://defaultf65a90545a5e48259d803f8339ac19.5b.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/16/workflows/8c42e6ae088a4af797323d65c7914e46/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=cSIz2kvy6H_jSc7lslMVg6z1lL-leZXMV6jdwfmmHuU";
+  var REG_URL = "https://defaultf65a90545a5e48259d803f8339ac19.5b.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/01/workflows/77fdf0ecc0c94db882e4eec39a3d40b7/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=Ujd-9TDQ4H2pjRBnIFIx3xWpe6f1M09Vfzk-1IAAkH4", REG_SECRET = "JGBTqoxjt0j_3M_tGyUPO8EPojC4ac3m";
   var ORIGIN_OK = /^https:\/\/[0-9a-f-]{36}\.frame\.claudeusercontent\.com$|^https:\/\/claude\.ai$/;
   var MAX_PACKS = 40, MAX_FILES = 20, MAX_B64 = 4000000;
   var $ = function(id){ return document.getElementById(id); };
   var src = null, srcOrigin = "", packs = [], doneIdx = {}, running = false, received = false;
+  var codeState = {expected:false, got:false, running:false, finished:false, list:[], ok:[], failed:[]}, packState = {expected:true, finished:false, ok:true, sent:0, failed:0};
+  var MAX_CODES = 3000, CODE_RE = /^[a-z2-9]{20}$/;
 
   function log(t, cls){ var d = $("log"); d.textContent += t + "\n"; d.scrollTop = d.scrollHeight; if (cls) $("status").className = cls; }
   function status(t, cls){ var s = $("status"); s.textContent = t; s.className = cls || ""; }
@@ -81,37 +84,111 @@
     });
     chain.then(function(){
       running = false; var c = progress();
-      if (!failed) {
-        status("Upload finished: " + c.d + " photo" + (c.d === 1 ? "" : "s") + " sent. The links open once SharePoint has saved them, usually within a minute.", "ok");
-        tell({t:"neo-upload-done", ok:true, sent:c.d});
-        $("close").hidden = false;
-        setTimeout(function(){ try { window.close(); } catch (e) {} }, 4000);
-      } else {
-        status(failed + " pack" + (failed === 1 ? "" : "s") + " did not upload. " + c.d + " of " + c.n + " photos were sent.", "err");
-        tell({t:"neo-upload-done", ok:false, sent:c.d, failed:failed});
-        $("retry").hidden = false; $("close").hidden = false;
-      }
+      packState.finished = true; packState.ok = !failed; packState.sent = c.d; packState.failed = failed;
+      if (!failed) tell({t:"neo-upload-done", ok:true, sent:c.d}); else tell({t:"neo-upload-done", ok:false, sent:c.d, failed:failed});
+      finishAll();
     });
+  }
+
+  function finishAll(){
+    var codesPending = codeState.expected && !codeState.finished;
+    var packsPending = packState.expected && !packState.finished;
+    if (codesPending || packsPending) return;
+    var msgs = [], bad = false;
+    if (packState.expected) {
+      if (packState.ok) msgs.push(packState.sent + " photo" + (packState.sent === 1 ? "" : "s") + " sent");
+      else { bad = true; msgs.push(packState.failed + " photo pack" + (packState.failed === 1 ? "" : "s") + " did not upload (" + packState.sent + " photos were sent)"); }
+    }
+    if (codeState.expected) {
+      if (!codeState.failed.length) msgs.push(codeState.ok.length + " report code" + (codeState.ok.length === 1 ? "" : "s") + " registered");
+      else { bad = true; msgs.push(codeState.failed.length + " report code" + (codeState.failed.length === 1 ? "" : "s") + " were not registered (" + codeState.ok.length + " were)"); }
+    }
+    if (!bad) {
+      status("Upload finished: " + msgs.join(", ") + "." + (packState.expected ? " Photo links open once SharePoint has saved them, usually within a minute." : ""), "ok");
+      $("close").hidden = false;
+      setTimeout(function(){ try { window.close(); } catch (e) {} }, 4000);
+    } else {
+      status(msgs.join(". ") + ".", "err");
+      $("retry").hidden = false; $("close").hidden = false;
+    }
+  }
+
+  function postCode(code){
+    var attempt = 0;
+    function go(){
+      attempt++;
+      return fetch(REG_URL, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({secret:REG_SECRET, code:code}), referrerPolicy:"no-referrer"}).then(function(r){
+        if (r.ok) return true;
+        if ((r.status === 429 || r.status === 503) && attempt < 3) return new Promise(function(res){ setTimeout(res, 1500 * attempt); }).then(go);
+        return false;
+      }).catch(function(){
+        if (attempt < 3) return new Promise(function(res){ setTimeout(res, 1500 * attempt); }).then(go);
+        return false;
+      });
+    }
+    return go();
+  }
+
+  function runCodes(){
+    if (codeState.running) return; codeState.running = true; codeState.finished = false; $("retry").hidden = true;
+    var todo = codeState.list.filter(function(c){ return codeState.ok.indexOf(c) < 0; });
+    codeState.failed = [];
+    var idx = 0, active = 0, total = codeState.list.length;
+    function report(){ tell({t:"neo-codes-progress", done:codeState.ok.length, total:total}); }
+    function next(){
+      while (active < 4 && idx < todo.length) {
+        (function(code){
+          active++;
+          postCode(code).then(function(ok){ if (ok) codeState.ok.push(code); else codeState.failed.push(code); }).then(function(){
+            active--; report(); status("Registering report codes: " + (codeState.ok.length + codeState.failed.length) + " of " + total + "…");
+            if (idx >= todo.length && active === 0) done(); else next();
+          });
+        })(todo[idx++]);
+      }
+      if (!todo.length && !active) done();
+    }
+    function done(){
+      if (codeState.finished) return;
+      codeState.running = false; codeState.finished = true;
+      log("Report codes: " + codeState.ok.length + " registered" + (codeState.failed.length ? ", " + codeState.failed.length + " not registered" : ""), codeState.failed.length ? "err" : "");
+      tell({t:"neo-codes-done", ok:codeState.ok.slice(), failed:codeState.failed.slice()});
+      finishAll();
+    }
+    status("Registering report codes…");
+    next();
   }
 
   window.addEventListener("message", function(e){
     if (!ORIGIN_OK.test(e.origin)) return;
     var m = e.data;
-    if (!m || m.t !== "neo-packs" || received) return;
+    if (!m) return;
+    if (m.t === "neo-codes") {
+      if (codeState.got) return;
+      var l = m.codes;
+      if (!Array.isArray(l) || !l.length || l.length > MAX_CODES || !l.every(function(c){ return typeof c === "string" && CODE_RE.test(c); })) {
+        e.source.postMessage({t:"neo-codes-done", ok:[], failed:[], reason:"invalid"}, e.origin); status("The register sent codes this page does not accept. Nothing was registered.", "err"); return;
+      }
+      src = e.source; srcOrigin = e.origin; codeState.got = true; codeState.expected = true; codeState.list = l.filter(function(c, i){ return l.indexOf(c) === i; });
+      packState.expected = !!m.withPacks; received = received || false;
+      log("Received " + codeState.list.length + " report code" + (codeState.list.length === 1 ? "" : "s"));
+      runCodes();
+      return;
+    }
+    if (m.t !== "neo-packs" || received) return;
     if (!valid(m.packs)) { status("The register sent something this page does not accept. Nothing was uploaded.", "err"); e.source.postMessage({t:"neo-upload-done", ok:false, sent:0, failed:0, reason:"invalid"}, e.origin); return; }
-    received = true; src = e.source; srcOrigin = e.origin; packs = m.packs;
+    received = true; src = e.source; srcOrigin = e.origin; packs = m.packs; packState.expected = true;
     var c = counts();
     log("Received " + c.n + " photo" + (c.n === 1 ? "" : "s") + " in " + packs.length + " pack" + (packs.length === 1 ? "" : "s"));
     run();
   });
 
-  $("retry").addEventListener("click", run);
+  $("retry").addEventListener("click", function(){ if (packState.expected && packState.finished && !packState.ok) { packState.finished = false; run(); } if (codeState.expected && codeState.finished && codeState.failed.length) runCodes(); });
   $("close").addEventListener("click", function(){ try { window.close(); } catch (e) {} });
 
   /* Tell the register this page is ready, until the packs arrive. */
   if (window.opener) {
     var tries = 0, t = setInterval(function(){
-      if (received || ++tries > 120) { clearInterval(t); return; }
+      if (received || codeState.got || ++tries > 120) { clearInterval(t); return; }
       try { window.opener.postMessage({t:"neo-upload-ready"}, "*"); } catch (e) {}
     }, 500);
   } else {
