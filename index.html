@@ -271,9 +271,7 @@
     refresh();
     var body = {code: code, defectRef: ref, status: status, description: $("note").value.trim(), photoBase64: photoB64, company: coValue(), project: folder, name: $("nm").value.trim()};
     try {
-      var ctl = new AbortController(), to = setTimeout(function(){ ctl.abort(); }, 60000);
-      var r = await fetch(FLOW_URL, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body), signal: ctl.signal});
-      clearTimeout(to);
+      var r = null, tries = 0, waits = [3000, 8000, 20000]; while (true) { var ctl = new AbortController(), to = setTimeout(function(){ ctl.abort(); }, 60000); try { r = await fetch(FLOW_URL, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body), signal: ctl.signal}); clearTimeout(to); } catch (fe) { clearTimeout(to); if (fe && fe.name === "AbortError") { throw fe; } r = null; } if ((r === null || r.status === 429 || r.status === 503) && tries < waits.length) { setErr("The system is busy. Retrying automatically. Please keep this page open (attempt " + (tries + 2) + " of " + (waits.length + 1) + ")."); await new Promise(function(z){ setTimeout(z, waits[tries]); }); tries++; continue; } break; } if (r === null) { throw new Error("network"); }
       if (r.status === 200) {
         try {
           localStorage.setItem("du:" + code, JSON.stringify({t: Date.now(), s: status, c: coValue()}));
